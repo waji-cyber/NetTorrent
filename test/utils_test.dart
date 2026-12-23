@@ -51,6 +51,33 @@ void main() {
     });
   });
 
+  group('isTorrentFileUrl / isMagnetOrTorrentLink', () {
+    test('accepts .torrent file links, with or without query', () {
+      expect(
+        isTorrentFileUrl(
+          'https://releases.ubuntu.com/26.04/ubuntu.iso.torrent',
+        ),
+        isTrue,
+      );
+      expect(isTorrentFileUrl('https://example.com/a.TORRENT?x=1'), isTrue);
+    });
+
+    test('rejects non-torrent links', () {
+      expect(isTorrentFileUrl('https://example.com/file.zip'), isFalse);
+      expect(isTorrentFileUrl('magnet:?xt=urn:btih:abc'), isFalse);
+      expect(isTorrentFileUrl(''), isFalse);
+    });
+
+    test('magnet-or-torrent accepts both kinds', () {
+      expect(
+        isMagnetOrTorrentLink('magnet:?xt=urn:btih:abcdef1234'),
+        isTrue,
+      );
+      expect(isMagnetOrTorrentLink('https://example.com/a.torrent'), isTrue);
+      expect(isMagnetOrTorrentLink('https://example.com/a.zip'), isFalse);
+    });
+  });
+
   group('sanitizeFileName', () {
     test('strips directory components (defeats ../ traversal)', () {
       expect(sanitizeFileName('../../etc/passwd'), 'passwd');

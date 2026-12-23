@@ -73,8 +73,7 @@ class AboutPage extends StatelessWidget {
               ),
               _StackRow(
                 name: 'dtorrent_task_v2',
-                detail:
-                    'Pure-Dart BitTorrent engine: trackers, DHT, uTP/TCP',
+                detail: 'Pure-Dart BitTorrent engine: trackers, DHT, uTP/TCP',
               ),
               _StackRow(
                 name: 'fl_chart',
@@ -98,16 +97,17 @@ class AboutPage extends StatelessWidget {
           _sectionCard(
             context,
             title: 'Open-source licences',
-            subtitle:
-                'NetTorrent is built on these open-source packages. '
+            subtitle: 'NetTorrent is built on these open-source packages. '
                 'See each package page on pub.dev for the full licence text.',
             children: const [
               _LicenceRow(package: 'flutter_riverpod', licence: 'MIT'),
               _LicenceRow(package: 'dio', licence: 'MIT'),
               _LicenceRow(package: 'dtorrent_task_v2', licence: 'BSD-3-Clause'),
               _LicenceRow(package: 'fl_chart', licence: 'MIT'),
-              _LicenceRow(package: 'shelf / shelf_router', licence: 'BSD-3-Clause'),
-              _LicenceRow(package: 'shared_preferences', licence: 'BSD-3-Clause'),
+              _LicenceRow(
+                  package: 'shelf / shelf_router', licence: 'BSD-3-Clause',),
+              _LicenceRow(
+                  package: 'shared_preferences', licence: 'BSD-3-Clause',),
               _LicenceRow(package: 'path_provider', licence: 'BSD-3-Clause'),
               _LicenceRow(package: 'file_picker', licence: 'MIT'),
               _LicenceRow(package: 'uuid', licence: 'MIT'),
@@ -116,7 +116,8 @@ class AboutPage extends StatelessWidget {
                 package: 'flutter_local_notifications',
                 licence: 'BSD-3-Clause',
               ),
-              _LicenceRow(package: 'network_info_plus', licence: 'BSD-3-Clause'),
+              _LicenceRow(
+                  package: 'network_info_plus', licence: 'BSD-3-Clause',),
             ],
           ),
           const SizedBox(height: 16),
@@ -188,16 +189,21 @@ class _StackRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.chevron_right,
-              size: 20, color: theme.colorScheme.primary,),
+          Icon(
+            Icons.chevron_right,
+            size: 20,
+            color: theme.colorScheme.primary,
+          ),
           const SizedBox(width: 4),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(name,
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),),
+                Text(
+                  name,
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
                 Text(
                   detail,
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -230,8 +236,7 @@ class _LicenceRow extends StatelessWidget {
             child: Text(package, style: theme.textTheme.bodyMedium),
           ),
           Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
               color: theme.colorScheme.secondaryContainer,
               borderRadius: BorderRadius.circular(999),

@@ -27,6 +27,21 @@ bool isValidMagnetUri(String input) {
   return trimmed.contains('xt=urn:btih:');
 }
 
+/// Returns true when [input] is an http(s) link to a `.torrent` file,
+/// e.g. `https://releases.ubuntu.com/26.04/ubuntu.iso.torrent`.
+/// Query strings are allowed (`.../file.torrent?token=...`).
+bool isTorrentFileUrl(String input) {
+  if (!isValidDownloadUrl(input)) return false;
+  final uri = Uri.tryParse(input.trim());
+  if (uri == null) return false;
+  return uri.path.toLowerCase().endsWith('.torrent');
+}
+
+/// Anything the user can paste to start a torrent: a magnet link or a
+/// direct `.torrent` file link.
+bool isMagnetOrTorrentLink(String input) =>
+    isValidMagnetUri(input) || isTorrentFileUrl(input);
+
 /// Sanitises a file name so it is safe to join onto the download directory.
 ///
 /// - Strips directory components (defeats `../` path traversal).
@@ -46,7 +61,8 @@ String sanitizeFileName(String raw, {String fallback = 'download'}) {
   if (name.length > 200) {
     final dot = name.lastIndexOf('.');
     if (dot > 0 && name.length - dot < 20) {
-      name = '${name.substring(0, 200 - (name.length - dot))}${name.substring(dot)}';
+      name =
+          '${name.substring(0, 200 - (name.length - dot))}${name.substring(dot)}';
     } else {
       name = name.substring(0, 200);
     }
@@ -60,7 +76,8 @@ String fileNameFromUrl(String url, {String fallback = 'download'}) {
   if (uri == null) return fallback;
   final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
   if (segments.isEmpty) return fallback;
-  return sanitizeFileName(Uri.decodeComponent(segments.last), fallback: fallback);
+  return sanitizeFileName(Uri.decodeComponent(segments.last),
+      fallback: fallback,);
 }
 
 /// Formats a byte count, e.g. 1536 -> "1.5 KB".
@@ -73,7 +90,8 @@ String formatBytes(int bytes) {
     value /= 1024;
     unit++;
   }
-  final text = value >= 100 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
+  final text =
+      value >= 100 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
   return '$text ${units[unit]}';
 }
 

@@ -29,8 +29,9 @@ class _AddDownloadPageState extends ConsumerState<AddDownloadPage> {
     super.dispose();
   }
 
-  bool get _urlValid => isValidDownloadUrl(_urlCtrl.text);
-  bool get _magnetValid => isValidMagnetUri(_magnetCtrl.text);
+  bool get _urlValid =>
+      isValidDownloadUrl(_urlCtrl.text) || isValidMagnetUri(_urlCtrl.text);
+  bool get _magnetValid => isMagnetOrTorrentLink(_magnetCtrl.text);
 
   void _goToAll() {
     // Clear any stale search text so the newly added download is visible.
@@ -70,9 +71,7 @@ class _AddDownloadPageState extends ConsumerState<AddDownloadPage> {
       );
       final path = result?.files.single.path;
       if (path == null) return; // user cancelled the picker
-      await ref
-          .read(downloadManagerProvider.notifier)
-          .addTorrentFile(path);
+      await ref.read(downloadManagerProvider.notifier).addTorrentFile(path);
       if (!mounted) return;
       _goToAll();
     } catch (e) {
@@ -123,7 +122,7 @@ class _AddDownloadPageState extends ConsumerState<AddDownloadPage> {
               ButtonSegment(
                 value: 2,
                 icon: Icon(Icons.link),
-                label: Text('Magnet'),
+                label: Text('Magnet / torrent link'),
               ),
             ],
             selected: {_tab},
@@ -171,8 +170,8 @@ class _AddDownloadPageState extends ConsumerState<AddDownloadPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Direct http/https links only. Downloads resume automatically '
-          'when the server supports Range requests.',
+          'Direct http/https links. Magnet and .torrent links pasted here '
+          'start a torrent automatically.',
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -233,18 +232,20 @@ class _AddDownloadPageState extends ConsumerState<AddDownloadPage> {
           minLines: 2,
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
-            labelText: 'Magnet link',
-            hintText: 'magnet:?xt=urn:btih:…',
+            labelText: 'Magnet or .torrent link',
+            hintText: 'magnet:?xt=urn:btih:…  or  https://…/file.torrent',
             prefixIcon: const Icon(Icons.link),
             border: const OutlineInputBorder(),
-            errorText:
-                showError ? 'Enter a valid magnet link (xt=urn:btih:…)' : null,
+            errorText: showError
+                ? 'Enter a magnet link or a .torrent file link'
+                : null,
           ),
         ),
         const SizedBox(height: 8),
         Text(
-          'Magnet links fetch metadata from the swarm first — this can take '
-          'a while. The task appears as “Fetching metadata…” until then.',
+          'Paste any magnet link or .torrent file link. The task appears '
+          'straight away and starts downloading once metadata and peers '
+          'are found.',
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -258,7 +259,7 @@ class _AddDownloadPageState extends ConsumerState<AddDownloadPage> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.add),
-          label: const Text('Add magnet link'),
+          label: const Text('Add torrent'),
           onPressed: (_magnetValid && !_busy) ? _addMagnet : null,
         ),
       ],

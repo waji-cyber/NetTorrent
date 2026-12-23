@@ -1,7 +1,7 @@
 name: nettorrent
 description: NetTorrent - a cross-platform download manager (HTTP/HTTPS + BitTorrent) for Windows and Android. Computer Networks university project.
 publish_to: "none"
-version: 0.1.0+1
+version: 0.1.1+2
 
 environment:
   sdk: ^3.4.0
@@ -20,6 +20,8 @@ dependencies:
   dtorrent_task_v2: ^0.5.4
   # bencode decoder used to assemble a TorrentModel from magnet metadata
   b_encode_decode: ^1.0.5
+  # SHA-1 for correcting the engine's info-hash (see torrent_service)
+  crypto: ^3.0.7
 
   # --- Persistence ---
   shared_preferences: ^2.2.3

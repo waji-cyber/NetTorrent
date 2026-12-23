@@ -96,6 +96,10 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
     int priority = TaskPriority.normal,
   }) async {
     final clean = url.trim();
+    // Whatever link the user pastes, do the right thing: a magnet link
+    // or a .torrent file link starts a torrent, not a plain file download.
+    if (isValidMagnetUri(clean)) return addMagnet(clean);
+    if (isTorrentFileUrl(clean)) return addTorrentUrl(clean);
     if (!isValidDownloadUrl(clean)) {
       throw ArgumentError('Not a valid http/https download URL: $url');
     }
@@ -148,42 +152,141 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
     return _registerTorrent(id, handle, source: torrentFilePath, saveDir: dir);
   }
 
-  /// Adds a torrent from a magnet link. Metadata is fetched first, which can
-  /// take a while; the task appears as queued with a note in the meantime.
+  /// Adds a torrent from a magnet link.
+  ///
+  /// Returns as soon as the task is on the list: metadata fetching happens
+  /// in the background (see [_finishAddMagnet]) so the Add page is not
+  /// stuck on a spinner for minutes while peers are contacted. The task
+  /// shows as "Fetching metadata…" (with a percentage once blocks arrive)
+  /// until the real name/size are known.
   Future<DownloadTask> addMagnet(String magnetUri) async {
     final clean = magnetUri.trim();
+    if (isTorrentFileUrl(clean)) return addTorrentUrl(clean);
     if (!isValidMagnetUri(clean)) {
       throw ArgumentError('Not a valid magnet link.');
     }
     final dir = await defaultDownloadDir();
     final id = _uuid.v4();
-    var task = DownloadTask(
+    final task = DownloadTask(
       id: id,
       type: TaskType.torrent,
       name: 'Fetching metadata…',
       source: clean,
       saveDir: dir,
-      status: TaskStatus.queued,
+      status: TaskStatus.downloading,
       createdAt: DateTime.now(),
     );
     _emit(task);
+    await _persist();
+    unawaited(_finishAddMagnet(id, clean, dir));
+    return task;
+  }
+
+  Future<void> _finishAddMagnet(String id, String magnetUri, String dir) async {
     try {
       final handle = await _torrents.addMagnet(
         id: id,
-        magnetUri: clean,
+        magnetUri: magnetUri,
+        saveDir: dir,
+        onMetadataProgress: (progress) {
+          final current = _byId(id);
+          if (current == null ||
+              current.status != TaskStatus.downloading ||
+              !current.name.startsWith('Fetching metadata')) {
+            return;
+          }
+          final pct = (progress * 100).clamp(0, 100).round();
+          _emit(
+            current.copyWith(name: 'Fetching metadata… $pct%'),
+            persist: false,
+          );
+        },
+        onCompleted: () => _onTorrentFinished(id),
+        onError: (m) => _onTaskError(id, m),
+      );
+      final current = _byId(id);
+      if (current == null ||
+          current.status == TaskStatus.cancelled ||
+          current.status == TaskStatus.paused) {
+        // User paused/cancelled while metadata was fetching; resuming the
+        // task rebuilds it from the magnet link.
+        await handle.stop();
+        return;
+      }
+      await _registerTorrent(id, handle, source: magnetUri, saveDir: dir);
+    } catch (e) {
+      final current = _byId(id);
+      if (current == null || current.status == TaskStatus.cancelled) return;
+      _emit(
+        current.copyWith(
+          name: 'Magnet link',
+          status: TaskStatus.failed,
+          error: e.toString(),
+          speedBps: 0,
+        ),
+      );
+      await _persist();
+    }
+  }
+
+  /// Adds a torrent from a pasted `.torrent` file link. Like [addMagnet],
+  /// returns immediately; the metadata file is fetched in the background.
+  Future<DownloadTask> addTorrentUrl(String torrentUrl) async {
+    final clean = torrentUrl.trim();
+    if (!isTorrentFileUrl(clean)) {
+      throw ArgumentError('Not a valid .torrent link.');
+    }
+    final dir = await defaultDownloadDir();
+    final id = _uuid.v4();
+    final task = DownloadTask(
+      id: id,
+      type: TaskType.torrent,
+      name: 'Fetching torrent file…',
+      source: clean,
+      saveDir: dir,
+      status: TaskStatus.downloading,
+      createdAt: DateTime.now(),
+    );
+    _emit(task);
+    await _persist();
+    unawaited(_finishAddTorrentUrl(id, clean, dir));
+    return task;
+  }
+
+  Future<void> _finishAddTorrentUrl(
+    String id,
+    String torrentUrl,
+    String dir,
+  ) async {
+    try {
+      final handle = await _torrents.addTorrentUrl(
+        id: id,
+        torrentUrl: torrentUrl,
         saveDir: dir,
         onCompleted: () => _onTorrentFinished(id),
         onError: (m) => _onTaskError(id, m),
       );
-      task = await _registerTorrent(id, handle, source: clean, saveDir: dir);
+      final current = _byId(id);
+      if (current == null ||
+          current.status == TaskStatus.cancelled ||
+          current.status == TaskStatus.paused) {
+        await handle.stop();
+        return;
+      }
+      await _registerTorrent(id, handle, source: torrentUrl, saveDir: dir);
     } catch (e) {
-      _emit(task.copyWith(
-        status: TaskStatus.failed,
-        error: e.toString(),
-      ),);
+      final current = _byId(id);
+      if (current == null || current.status == TaskStatus.cancelled) return;
+      _emit(
+        current.copyWith(
+          name: 'Torrent link',
+          status: TaskStatus.failed,
+          error: e.toString(),
+          speedBps: 0,
+        ),
+      );
       await _persist();
     }
-    return task;
   }
 
   Future<DownloadTask> _registerTorrent(
@@ -207,19 +310,21 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
     handle.snapshots.listen((snap) {
       final current = _byId(id);
       if (current == null) return;
-      _emit(current.copyWith(
-        name: snap.name,
-        receivedBytes: current.totalBytes > 0
-            ? (snap.progress * current.totalBytes).round()
-            : current.receivedBytes,
-        speedBps: handle.currentDownloadSpeed,
-        avgSpeedBps: snap.avgDownloadSpeedBps,
-        peers: snap.connectedPeers,
-        seeders: snap.totalPeersSeen,
-        uploadSpeedBps: snap.uploadSpeedBps,
-        totalBytes:
-            current.totalBytes > 0 ? current.totalBytes : handle.totalBytes,
-      ),);
+      _emit(
+        current.copyWith(
+          name: snap.name,
+          receivedBytes: current.totalBytes > 0
+              ? (snap.progress * current.totalBytes).round()
+              : current.receivedBytes,
+          speedBps: handle.currentDownloadSpeed,
+          avgSpeedBps: snap.avgDownloadSpeedBps,
+          peers: snap.connectedPeers,
+          seeders: snap.totalPeersSeen,
+          uploadSpeedBps: snap.uploadSpeedBps,
+          totalBytes:
+              current.totalBytes > 0 ? current.totalBytes : handle.totalBytes,
+        ),
+      );
     });
     _emit(task);
     await _persist();
@@ -267,11 +372,13 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
   Future<void> retryTask(String id) async {
     final task = _byId(id);
     if (task == null) return;
-    _emit(task.copyWith(
-      status: TaskStatus.queued,
-      clearError: true,
-      retries: task.retries + 1,
-    ),);
+    _emit(
+      task.copyWith(
+        status: TaskStatus.queued,
+        clearError: true,
+        retries: task.retries + 1,
+      ),
+    );
     await _persist();
     _pumpQueue();
   }
@@ -298,8 +405,10 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
 
   Future<void> clearCompleted() async {
     final ids = state
-        .where((t) =>
-            t.status == TaskStatus.completed || t.status == TaskStatus.failed,)
+        .where(
+          (t) =>
+              t.status == TaskStatus.completed || t.status == TaskStatus.failed,
+        )
         .map((t) => t.id)
         .toList();
     for (final id in ids) {
@@ -319,8 +428,7 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
         TaskFilter.completed =>
           t.status == TaskStatus.completed || t.status == TaskStatus.seeding,
       };
-      final matchesQuery =
-          q.isEmpty || t.name.toLowerCase().contains(q);
+      final matchesQuery = q.isEmpty || t.name.toLowerCase().contains(q);
       return matchesFilter && matchesQuery;
     }).toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -334,11 +442,8 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
 
   void _pumpQueue() {
     final maxSim = _settings.maxSimultaneous.clamp(1, 20);
-    var active =
-        state.where((t) => t.status == TaskStatus.downloading).length;
-    final queued = state
-        .where((t) => t.status == TaskStatus.queued)
-        .toList()
+    var active = state.where((t) => t.status == TaskStatus.downloading).length;
+    final queued = state.where((t) => t.status == TaskStatus.queued).toList()
       ..sort((a, b) {
         final p = b.priority.compareTo(a.priority);
         return p != 0 ? p : a.createdAt.compareTo(b.createdAt);
@@ -387,14 +492,15 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
         cancelToken: token,
         onProgress: (p) {
           final current = _byId(task.id);
-          if (current == null ||
-              current.status != TaskStatus.downloading) {
+          if (current == null || current.status != TaskStatus.downloading) {
             return;
           }
-          _emit(current.copyWith(
-            receivedBytes: p.receivedBytes,
-            totalBytes: p.totalBytes > 0 ? p.totalBytes : current.totalBytes,
-          ),);
+          _emit(
+            current.copyWith(
+              receivedBytes: p.receivedBytes,
+              totalBytes: p.totalBytes > 0 ? p.totalBytes : current.totalBytes,
+            ),
+          );
         },
       );
       final current = _byId(task.id);
@@ -402,18 +508,22 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
         final elapsed =
             DateTime.now().difference(startedAt).inMilliseconds / 1000.0;
         final avg = elapsed > 0 ? current.receivedBytes / elapsed : 0.0;
-        _emit(current.copyWith(
-          status: TaskStatus.completed,
-          completedAt: DateTime.now(),
-          speedBps: 0,
-          avgSpeedBps: avg,
-        ),);
+        _emit(
+          current.copyWith(
+            status: TaskStatus.completed,
+            completedAt: DateTime.now(),
+            speedBps: 0,
+            avgSpeedBps: avg,
+          ),
+        );
       }
       _onHttpFinished(task.id);
     } on HttpDownloadException catch (e) {
       if (e.kind == HttpFailure.cancelled) return; // pause/cancel handled it
-      _onTaskError(task.id,
-          '${_friendlyHttpError(e)}${e.statusCode != null ? ' (HTTP ${e.statusCode})' : ''}',);
+      _onTaskError(
+        task.id,
+        '${_friendlyHttpError(e)}${e.statusCode != null ? ' (HTTP ${e.statusCode})' : ''}',
+      );
     } catch (e) {
       _onTaskError(task.id, 'Unexpected error: $e');
     } finally {
@@ -425,7 +535,15 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
     final existing = _torrentHandles[task.id];
     if (existing != null) {
       _emit(task.copyWith(status: TaskStatus.downloading, clearError: true));
-      existing.resume();
+      // start(), not resume(): resume() on a never-started engine task is
+      // a no-op, which left torrents at 0 peers / 0 speed forever.
+      unawaited(() async {
+        try {
+          await existing.start();
+        } catch (e) {
+          _onTaskError(task.id, e.toString());
+        }
+      }());
       return;
     }
     // Torrent handle did not survive a restart: rebuild from the source.
@@ -440,6 +558,14 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
             onCompleted: () => _onTorrentFinished(task.id),
             onError: (m) => _onTaskError(task.id, m),
           );
+        } else if (isTorrentFileUrl(task.source)) {
+          handle = await _torrents.addTorrentUrl(
+            id: task.id,
+            torrentUrl: task.source,
+            saveDir: task.saveDir,
+            onCompleted: () => _onTorrentFinished(task.id),
+            onError: (m) => _onTaskError(task.id, m),
+          );
         } else {
           handle = await _torrents.addTorrentFile(
             id: task.id,
@@ -449,9 +575,21 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
             onError: (m) => _onTaskError(task.id, m),
           );
         }
-        _torrentHandles[task.id] = handle;
-        _emit(task.copyWith(status: TaskStatus.downloading, clearError: true));
-        await handle.start();
+        final current = _byId(task.id);
+        if (current == null ||
+            current.status == TaskStatus.cancelled ||
+            current.status == TaskStatus.paused) {
+          await handle.stop();
+          return;
+        }
+        // Registers the snapshot listener and pumps the queue, which
+        // starts the engine via the existing-handle path above.
+        await _registerTorrent(
+          task.id,
+          handle,
+          source: task.source,
+          saveDir: task.saveDir,
+        );
       } catch (e) {
         _onTaskError(task.id, e.toString());
       }
@@ -473,23 +611,29 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
     final task = _byId(id);
     if (task == null) return;
     if (_settings.seedAfterComplete) {
-      _emit(task.copyWith(
-        status: TaskStatus.seeding,
-        speedBps: 0,
-        completedAt: DateTime.now(),
-      ),);
+      _emit(
+        task.copyWith(
+          status: TaskStatus.seeding,
+          speedBps: 0,
+          completedAt: DateTime.now(),
+        ),
+      );
       if (_settings.notificationsEnabled) {
         _notifications.show(
-            'Torrent complete — seeding', '${task.name} is now seeding.',);
+          'Torrent complete — seeding',
+          '${task.name} is now seeding.',
+        );
       }
     } else {
       _torrentHandles[id]?.stop();
       _torrentHandles.remove(id);
-      _emit(task.copyWith(
-        status: TaskStatus.completed,
-        speedBps: 0,
-        completedAt: DateTime.now(),
-      ),);
+      _emit(
+        task.copyWith(
+          status: TaskStatus.completed,
+          speedBps: 0,
+          completedAt: DateTime.now(),
+        ),
+      );
       if (_settings.notificationsEnabled) {
         _notifications.show('Torrent complete', task.name);
       }
@@ -503,25 +647,31 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
     if (task == null) return;
     _stopEngines(id);
     final settings = _settings;
-    final shouldRetry = settings.autoRetry && task.retries < settings.maxRetryAttempts;
+    final shouldRetry =
+        settings.autoRetry && task.retries < settings.maxRetryAttempts;
     if (shouldRetry) {
       final delay = Duration(
-          seconds: kDefaultRetryDelaySeconds * (task.retries + 1),);
-      _emit(task.copyWith(
-        status: TaskStatus.queued,
-        error: '$message — retrying in ${delay.inSeconds}s',
-        retries: task.retries + 1,
-        speedBps: 0,
-      ),);
+        seconds: kDefaultRetryDelaySeconds * (task.retries + 1),
+      );
+      _emit(
+        task.copyWith(
+          status: TaskStatus.queued,
+          error: '$message — retrying in ${delay.inSeconds}s',
+          retries: task.retries + 1,
+          speedBps: 0,
+        ),
+      );
       Future.delayed(delay, () {
         if (_byId(id)?.status == TaskStatus.queued) _pumpQueue();
       });
     } else {
-      _emit(task.copyWith(
-        status: TaskStatus.failed,
-        error: message,
-        speedBps: 0,
-      ),);
+      _emit(
+        task.copyWith(
+          status: TaskStatus.failed,
+          error: message,
+          speedBps: 0,
+        ),
+      );
       if (settings.notificationsEnabled) {
         _notifications.show('Download failed', '${task.name}: $message');
       }
@@ -532,8 +682,7 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
 
   String _friendlyHttpError(HttpDownloadException e) {
     return switch (e.kind) {
-      HttpFailure.network =>
-        'Network error. Check your connection and retry.',
+      HttpFailure.network => 'Network error. Check your connection and retry.',
       HttpFailure.httpError =>
         'The server refused the download${e.statusCode != null ? ' (HTTP ${e.statusCode})' : ''}.',
       HttpFailure.fileSystem =>
@@ -588,20 +737,20 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
       _lastTickBytes[task.id] = task.receivedBytes;
       if (task.peers != null) peers += task.peers!;
       // Instantaneous speed from the delta (torrent speeds come from engine).
-      if (task.type == TaskType.http &&
-          task.status == TaskStatus.downloading) {
+      if (task.type == TaskType.http && task.status == TaskStatus.downloading) {
         final speed = delta / kStatsTickInterval.inMilliseconds * 1000.0;
         final current = _byId(task.id);
         if (current != null && speed >= 0) {
-          final elapsed = DateTime.now()
-                  .difference(current.createdAt)
-                  .inMilliseconds /
-              1000.0;
-          _emit(current.copyWith(
-            speedBps: speed,
-            avgSpeedBps:
-                elapsed > 0 ? current.receivedBytes / elapsed : 0,
-          ), persist: false,);
+          final elapsed =
+              DateTime.now().difference(current.createdAt).inMilliseconds /
+                  1000.0;
+          _emit(
+            current.copyWith(
+              speedBps: speed,
+              avgSpeedBps: elapsed > 0 ? current.receivedBytes / elapsed : 0,
+            ),
+            persist: false,
+          );
         }
       }
     }
@@ -646,8 +795,7 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
       } else {
         final downloads = await getDownloadsDirectory();
         if (downloads != null) {
-          final dir =
-              Directory('${downloads.path}/$kDefaultDownloadSubdir');
+          final dir = Directory('${downloads.path}/$kDefaultDownloadSubdir');
           await dir.create(recursive: true);
           return dir.path;
         }
@@ -663,8 +811,7 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
     try {
       final dir = await _appDir();
       final file = File('${dir.path}/$kTasksFileName');
-      final json =
-          jsonEncode(state.map((t) => t.toJson()).toList());
+      final json = jsonEncode(state.map((t) => t.toJson()).toList());
       await file.writeAsString(json);
     } catch (_) {
       // Persistence is best-effort; the session keeps working in memory.
@@ -682,9 +829,11 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
           .toList();
       // Anything mid-transfer at shutdown becomes paused; the user resumes.
       state = list
-          .map((t) => t.isActive
-              ? t.copyWith(status: TaskStatus.paused, speedBps: 0)
-              : t,)
+          .map(
+            (t) => t.isActive
+                ? t.copyWith(status: TaskStatus.paused, speedBps: 0)
+                : t,
+          )
           .toList();
     } catch (_) {
       state = const [];
@@ -694,6 +843,7 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
   // ---------------------------------------------------------------- helpers
 
   DownloadTask? _byId(String id) {
+    if (!mounted) return null;
     for (final t in state) {
       if (t.id == id) return t;
     }
@@ -701,6 +851,7 @@ class DownloadManager extends StateNotifier<List<DownloadTask>> {
   }
 
   void _emit(DownloadTask updated, {bool persist = true}) {
+    if (!mounted) return;
     final exists = state.any((t) => t.id == updated.id);
     state = [
       for (final t in state) t.id == updated.id ? updated : t,
